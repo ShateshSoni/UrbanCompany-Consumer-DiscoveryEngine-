@@ -1,18 +1,19 @@
-"""Refresh the India storefront snapshot. Dependencies: requests, google-play-scraper,
-sentence-transformers, torch, numpy. No account, private pages or API key required.
-Run from any directory with python ingest.py. Model is downloaded on first use.
+"""Import full Apple and Play CSV exports alongside the supplied Reddit SQLite and CSVs.
+Run python ingest.py --help for arguments. Requires numpy, torch and sentence-transformers.
 """
 import hashlib
 import json
 import re
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+
+
 from pathlib import Path
 
 import numpy as np
-import requests
-from google_play_scraper import reviews, Sort
+import argparse
+import csv
+import sqlite3
+
 
 OUT = Path(__file__).resolve().parent / "dist" / "data.js"
 APPLE = "1032480595"
@@ -32,6 +33,10 @@ ANCHORS = [
     ["I cannot find appointment slots or schedule a revisit on the app.", "Unable to schedule another booking because the available slot disappears or booking fails."],
     ["The service partner was rude and behaved unprofessionally.", "The professional was disrespectful, unhygienic and careless with belongings."]
 ]
+ANCHORS.extend([
+    ["Someone else showed up using the assigned professional's identity.", "They marked the job as completed even though no work was done.", "I felt unsafe during the visit or suspected identity fraud."],
+    ["They denied warranty coverage for my repair.", "The after-sales warranty policy did not cover a repeat failure."]
+])
 NEGATORS = ["My service was excellent. Nice work. Good service.", "The professional was polite and arrived on time. Happy with the experience.",
             "Very bad experience. Worst app and terrible service.", "The app is easy to use.", "Prices are very expensive. Too costly.",
             "A convenient platform to book household services.", "Thank you, great job!"]
@@ -40,21 +45,6 @@ def clean(s):
     s = re.sub(r"https?://\S+|www\.\S+|[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}", "[redacted]", s)
     s = re.sub(r"(?<!\w)(?:\+?91[\s-]?)?(?:\d[\s()-]?){10,}(?!\w)", "[redacted]", s)
     return re.sub(r"(?i)(\b(?:booking|order|ticket|complaint)\s*(?:id|no\.?|number|#)\s*[:#-]?\s*)[a-z0-9-]*\d[a-z0-9-]{3,}",r"\1[redacted]",s).strip()
-
-def apple_page(page):
-    u=f"https://itunes.apple.com/in/rss/customerreviews/page={page}/id={APPLE}/sortby=mostrecent/json"
-    r=requests.get(u,timeout=30)
-    r.raise_for_status()
-    return [("App Store", e["id"]["label"], e["updated"]["label"][:10], int(e["im:rating"]["label"]), e["content"]["label"])
-            for e in r.json()["feed"].get("entry",[]) if "im:rating" in e]
-
-def gather():
-    rows, _ = reviews(PLAY, lang="en", country="in", sort=Sort.NEWEST, count=1500)
-    out=[("Google Play",r["reviewId"],r["at"].date().isoformat(),r["score"],r["content"] or "") for r in rows]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for page in pool.map(apple_page,range(1,11)):
-            out.extend(page)
-    return out
 
 def classify(texts):
     import torch
@@ -75,28 +65,83 @@ def classify(texts):
         offset+=len(group)
         cats=np.column_stack([score[:,a:b].max(axis=1) for a,b in zip(bounds,bounds[1:])])
         # Filter generic praise/complaints at passage level and abstain on weak similarity.
-        matches=np.where(cats[:,:10] >= cats[:,10,None]+0.035,cats[:,:10],0).max(axis=0)
+        matches=np.where(cats[:,:-1] >= cats[:,-1,None]+0.035,cats[:,:-1],0).max(axis=0)
         labels.append(int(matches.argmax()+1) if matches.max()>=0.48 else 0)
     return labels
 
+def read_csv(path):
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        return list(csv.DictReader(file))
+
+
+def reddit_records(directory):
+    prefix = "urban_company_india_reddit_"
+    conversations = read_csv(directory / (prefix + "conversations.csv"))
+    totals = read_csv(directory / (prefix + "theme_counts.csv"))
+    with sqlite3.connect((directory / (prefix + "research.sqlite")).resolve().as_uri() + "?mode=ro", uri=True) as db:
+        db.row_factory = sqlite3.Row
+        stored = [dict(row) for row in db.execute("SELECT * FROM conversations ORDER BY id")]
+        db_counts = {row["theme"]: row["conversation_count"] for row in db.execute("SELECT * FROM theme_counts")}
+    if stored != sorted(conversations, key=lambda r: r["id"]):
+        raise ValueError("Reddit database and conversation export disagree")
+    topics = [row["theme"] for row in totals]
+    source_counts = {r["theme"]: int(r["conversation_count"]) for r in totals}
+    mentions = Counter(t for r in stored for t in set(r["themes"].split("|")))
+    if db_counts != source_counts or any(mentions[t] != count for t, count in source_counts.items()):
+        raise ValueError("Reddit theme totals disagree with individual records")
+    result = []
+    for row in stored:
+        themes = [topics.index(t) + 1 for t in row["themes"].split("|")]
+        result.append(dict(id=row["id"], source="Reddit", date=row["date"], stars=None,
+            title=clean(row["title"]), text=clean(row["evidence"]), reason=clean(row["main_reason"]),
+            outcome=clean(row["reported_outcome"]), notes=clean(row["notes"]), service=row["service"],
+            city=row["city"], subreddit=row["subreddit"], scope=row["india_scope"], url=row["url"],
+            themes=themes, surprise=False))
+    return result, topics
+
+
 def main():
-    seen=set()
-    result=[]
-    for source,store_id,date,stars,body in gather():
-        rid=hashlib.sha256((source+store_id).encode()).hexdigest()[:16]
-        if rid in seen:
-            continue
-        seen.add(rid)
-        text=clean(body)
-        if text:
-            result.append(dict(id=rid,date=date,stars=stars,text=text,source=source,surprise=bool(SURPRISE.search(text))))
-    labels=classify([r["text"] for r in result])
-    for r,label in zip(result,labels):
-        r["cluster"]=label
-    corpus=dict(reviews=result,posted=len(seen),sources=SOURCES, collected=datetime.now(timezone.utc).date().isoformat(),
-                model="sentence-transformers/all-MiniLM-L6-v2",threshold=0.48,
-                sourceCounts=dict(Counter(r["source"] for r in result)))
-    OUT.write_text("window.CORPUS="+json.dumps(corpus,ensure_ascii=False,separators=(",",":"))+";\n",encoding="utf-8")
-    print(json.dumps({k:v for k,v in corpus.items() if k!="reviews"}),dict(Counter(labels)))
-if __name__=="__main__":
+    parser = argparse.ArgumentParser(description="Merge complete storefront CSVs and verified Reddit exports into the dashboard.")
+    parser.add_argument("apple_csv", type=Path)
+    parser.add_argument("play_csv", type=Path)
+    parser.add_argument("reddit_directory", type=Path)
+    parser.add_argument("--baseline", type=Path, default=OUT,
+                        help="Existing dashboard data.js, used to retain earlier storefront records")
+    args = parser.parse_args()
+    old = json.loads(args.baseline.read_text(encoding="utf-8-sig").split("=", 1)[1].strip().rstrip(";"))
+    records = {r["id"]: r for r in old["reviews"] if r["source"] != "Reddit"}
+    for source, path in [("App Store", args.apple_csv), ("Google Play", args.play_csv)]:
+        apple = source == "App Store"
+        for row in read_csv(path):
+            if not row["reviewId"]:
+                raise ValueError("Missing review ID")
+            rid = hashlib.sha256((source + row["reviewId"]).encode()).hexdigest()[:16]
+            body = clean(row["text" if apple else "content"])
+            stars = int(row["rating" if apple else "score"])
+            if not 1 <= stars <= 5:
+                raise ValueError("Invalid star rating")
+            r = dict(id=rid, source=source, date=row["date" if apple else "at"][:10],
+                     text=body, stars=stars, votes=int(row["helpfulness/helpful" if apple else "thumbsUpCount"]))
+            if apple:
+                r["title"] = clean(row["title"])
+            else:
+                r["replied"] = bool(row["replyContent"].strip())
+            records[rid] = r
+    app_rows = list(records.values())
+    passages = [(r.get("title", "") + ". " if r.get("title") else "") + r["text"] for r in app_rows]
+    for r, label, passage in zip(app_rows, classify(passages), passages):
+        r["cluster"] = label
+        r["themes"] = [label] if label else []
+        r["surprise"] = bool(SURPRISE.search(passage))
+    reddit, topics = reddit_records(args.reddit_directory)
+    rows = app_rows + reddit
+    result = dict(reviews=rows, posted=len(rows), topics=topics, model="sentence-transformers/all-MiniLM-L6-v2",
+                  threshold=0.48, sources={**SOURCES, "Reddit": "https://www.reddit.com/"})
+    target = OUT.with_suffix(".tmp")
+    target.write_text("window.CORPUS=" + json.dumps(result, ensure_ascii=False, separators=(",", ":")) + ";\n", encoding="utf-8")
+    target.replace(OUT)
+    print(dict(Counter(r["source"] for r in rows)))
+
+
+if __name__ == "__main__":
     main()

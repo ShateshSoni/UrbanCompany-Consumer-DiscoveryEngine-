@@ -20,7 +20,7 @@ const system = [
   'Return only a JSON object with cluster, behavior, evidence. Use an exact contiguous excerpt from the review as evidence.',
   'Choose its strongest explicit issue: 1 last-minute cancellation; 2 late arrival or no-show; 3 poor service quality;',
   '4 unhelpful automated support; 5 refund problem; 6 unfair cancellation charge; 7 unclear pricing;',
-  '8 unresolved issue; 9 repeated booking difficulty; 10 unprofessional behaviour; 0 none of these.',
+  '8 unresolved issue; 9 repeated booking difficulty; 10 unprofessional behaviour; 11 safety, identity or fraudulent completion; 12 warranty or after-sales policy; 0 none of these.',
   'For behavior use one of these values: reported_return, alternative_provider, abandoned_booking, unknown.',
   'Use unknown unless the review describes an actual action. Future intentions do not establish actual behavior.',
   'If the text supports neither field return cluster 0, behavior unknown, and empty evidence.',
@@ -31,7 +31,7 @@ const behaviors = ['reported_return', 'alternative_provider', 'abandoned_booking
 const schema = {
   type: 'object',
   properties: {
-    cluster: { type: 'integer', minimum: 0, maximum: 10 },
+    cluster: { type: 'integer', minimum: 0, maximum: 12 },
     behavior: { type: 'string', enum: behaviors },
     evidence: { type: 'string' }
   },
@@ -62,7 +62,7 @@ for (const review of reviews) {
   if (!response.ok) throw new Error('Local inference failed for ' + review.id + ' with status ' + response.status);
   const result = await response.json();
   const { cluster, behavior, evidence } = JSON.parse(result.message.content);
-  const valid = Number.isInteger(cluster) && cluster >= 0 && cluster <= 10 && behaviors.includes(behavior)
+  const valid = Number.isInteger(cluster) && cluster >= 0 && cluster <= 12 && behaviors.includes(behavior)
     && typeof evidence === 'string' && review.text.includes(evidence)
     && (evidence.trim().length > 0 || (cluster === 0 && behavior === 'unknown'));
   if (!valid) throw new Error('Invalid evidence or code for ' + review.id + '. Inspect before continuing.');

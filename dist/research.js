@@ -42,8 +42,8 @@ window.RESEARCH_HTML = `
 </details>
 ` + window.RESEARCH_HTML + `
 <details>
-  <summary>AI evidence log · Independent coding check</summary>
-  <p><strong>Production pass.</strong> The classifier embeds review passages and compares them with analyst-written examples of the ten issues and generic reactions. One review receives its strongest qualifying label. Weak matches stay unassigned. The final-amount flag uses a separate wording rule and can overlap any cluster.</p>
+  <summary>AI evidence log · Original storefront pilot</summary>
+  <p><strong>Original 2,000-review pilot.</strong> The audit below used the earlier ten-theme taxonomy. The expanded corpus uses twelve themes and retains supplied Reddit tags. The pilot agreement applies only to the original check.</p><p><strong>Pilot production pass.</strong> The classifier embeds review passages and compares them with analyst-written examples of the ten issues and generic reactions. One review receives its strongest qualifying label. Weak matches stay unassigned. The final-amount flag uses a separate wording rule and can overlap any cluster.</p>
   <p><strong>Second reading.</strong> An AI reviewer read 12 texts with their production labels hidden. Within each store and each star band (1–2, 3, 4–5), take the two smallest anonymised review IDs in alphabetical order. Apply the ten issue definitions, pick one primary issue and leave generic comments unassigned.</p>
   <p><strong>8 of 12 labels agreed.</strong> Seven agreements were unassigned. Both passes labelled an explicit added helper charge as unclear pricing. Four disagreements were possible misses in the automated unassigned bucket.</p>
   <ul>
